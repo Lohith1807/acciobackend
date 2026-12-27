@@ -108,6 +108,7 @@ public class RiderLocationService {
         String riderKey = riderId.toString();
         String metaKey = RIDER_META_PREFIX + riderKey;
 
+        boolean updatedViaRedis = false;
         if (redisBreaker.allowRequest()) {
             try {
                 boolean knownOnline = Boolean.TRUE.equals(redisTemplate.hasKey(metaKey));
@@ -125,8 +126,7 @@ public class RiderLocationService {
                 if (redisBreaker.recordSuccess()) {
                     resyncFromDatabaseSafe();
                 }
-                eventPublisher.publishEvent(new RiderLocationUpdatedEvent(riderId, lat, lng, now));
-                return now;
+                updatedViaRedis = true;
             } catch (ApiException ex) {
                 throw ex;
             } catch (RuntimeException redisEx) {
@@ -135,18 +135,21 @@ public class RiderLocationService {
             }
         }
 
-        // Resilient fallback when Redis circuit is OPEN: update in-memory mirror in O(1),
-        // throttle PostgreSQL writes to once every 10s per rider.
-        CachedRiderPos prev = localMirror.get(riderId);
-        long lastDbSync = prev != null ? prev.lastDbSyncMs() : 0L;
-        if (prev == null || (nowMs - lastDbSync >= FALLBACK_DB_CHECKPOINT_INTERVAL_MS)) {
-            int updated = markOnlineInDb(riderId, lat, lng, now);
-            if (updated == 0 && !riderRepository.existsById(riderId)) {
-                throw DomainExceptions.notFound("RIDER_NOT_FOUND", "Rider not found: " + riderId);
+        if (!updatedViaRedis) {
+            // Resilient fallback when Redis circuit is OPEN: update in-memory mirror in O(1),
+            // throttle PostgreSQL writes to once every 10s per rider.
+            CachedRiderPos prev = localMirror.get(riderId);
+            long lastDbSync = prev != null ? prev.lastDbSyncMs() : 0L;
+            if (prev == null || (nowMs - lastDbSync >= FALLBACK_DB_CHECKPOINT_INTERVAL_MS)) {
+                int updated = markOnlineInDb(riderId, lat, lng, now);
+                if (updated == 0 && !riderRepository.existsById(riderId)) {
+                    throw DomainExceptions.notFound("RIDER_NOT_FOUND", "Rider not found: " + riderId);
+                }
+                lastDbSync = nowMs;
             }
-            lastDbSync = nowMs;
+            localMirror.put(riderId, new CachedRiderPos(lat, lng, nowMs, lastDbSync));
         }
-        localMirror.put(riderId, new CachedRiderPos(lat, lng, nowMs, lastDbSync));
+
         eventPublisher.publishEvent(new RiderLocationUpdatedEvent(riderId, lat, lng, now));
         return now;
     }

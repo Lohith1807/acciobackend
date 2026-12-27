@@ -15,11 +15,14 @@ import com.tomato.delivery.rider.RiderLocationService;
 import com.tomato.delivery.rider.RiderLocationUpdatedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
@@ -42,6 +45,7 @@ public class TrackingService {
     private final RestaurantRepository restaurantRepository;
     private final RiderLocationService riderLocationService;
     private final AppProperties properties;
+    private final TransactionTemplate transactionTemplate;
 
     public TrackingService(
             OrderRepository orderRepository,
@@ -50,11 +54,24 @@ public class TrackingService {
             RiderLocationService riderLocationService,
             AppProperties properties
     ) {
+        this(orderRepository, orderService, restaurantRepository, riderLocationService, properties, null);
+    }
+
+    @Autowired
+    public TrackingService(
+            OrderRepository orderRepository,
+            OrderService orderService,
+            RestaurantRepository restaurantRepository,
+            RiderLocationService riderLocationService,
+            AppProperties properties,
+            TransactionTemplate transactionTemplate
+    ) {
         this.orderRepository = orderRepository;
         this.orderService = orderService;
         this.restaurantRepository = restaurantRepository;
         this.riderLocationService = riderLocationService;
         this.properties = properties;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public record TrackingEventPayload(
@@ -107,6 +124,9 @@ public class TrackingService {
                 Instant.now()
         );
         sendToEmitter(orderId, emitter, "tracking_snapshot", snapshot);
+        if (order.getStatus().isTerminal()) {
+            emitter.complete();
+        }
         return emitter;
     }
 
@@ -152,9 +172,25 @@ public class TrackingService {
         for (OrderEntity order : activeOrders) {
             int etaSeconds = computeLiveEta(order, event.lat(), event.lng());
             if (order.getEtaSeconds() == null || Math.abs(order.getEtaSeconds() - etaSeconds) >= 15) {
-                order.setEtaSeconds(etaSeconds);
-                order.setUpdatedAt(event.recordedAt());
-                orderRepository.save(order);
+                try {
+                    if (transactionTemplate != null) {
+                        transactionTemplate.executeWithoutResult(status -> {
+                            orderRepository.findById(order.getId()).ifPresent(fresh -> {
+                                if (!fresh.getStatus().isTerminal()) {
+                                    fresh.setEtaSeconds(etaSeconds);
+                                    fresh.setUpdatedAt(event.recordedAt());
+                                    orderRepository.save(fresh);
+                                }
+                            });
+                        });
+                    } else {
+                        order.setEtaSeconds(etaSeconds);
+                        order.setUpdatedAt(event.recordedAt());
+                        orderRepository.save(order);
+                    }
+                } catch (OptimisticLockingFailureException ignored) {
+                    log.debug("Skipped ETA update for order {} due to concurrent status transition", order.getId());
+                }
             }
 
             TrackingEventPayload payload = new TrackingEventPayload(

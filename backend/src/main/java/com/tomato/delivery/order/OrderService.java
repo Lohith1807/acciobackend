@@ -141,6 +141,13 @@ public class OrderService {
             }
         }
 
+        if ((req.dropoffLat() != null) != (req.dropoffLng() != null)) {
+            throw DomainExceptions.badRequest(
+                    "INVALID_DROPOFF_COORDINATES",
+                    "Both dropoffLat and dropoffLng must be provided together"
+            );
+        }
+
         CustomerEntity customer = customerRepository.findById(customerId)
                 .orElseThrow(() -> DomainExceptions.notFound("CUSTOMER_NOT_FOUND", "Customer not found"));
         RestaurantEntity restaurant = restaurantRepository.findById(req.restaurantId())
@@ -283,6 +290,9 @@ public class OrderService {
             case CANCELLED -> {
                 order.setCancelledAt(now);
                 order.setEtaSeconds(null);
+                if (order.getPaymentStatus() == PaymentStatus.SUCCEEDED) {
+                    order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+                }
                 dispatchJobRepository.cancelByOrderId(order.getId(), now);
                 deliveryOfferRepository.cancelAllPendingOffersForOrder(order.getId(), now);
                 releaseRiderIfAssigned(order);

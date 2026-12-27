@@ -1,6 +1,7 @@
 package com.tomato.delivery.order;
 
 import com.tomato.delivery.auth.AuthenticatedPrincipal;
+import com.tomato.delivery.common.DomainExceptions;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -31,6 +32,9 @@ public class OrderController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody OrderDtos.CreateOrderRequest request
     ) {
+        if (idempotencyKey != null && idempotencyKey.trim().length() > 255) {
+            throw DomainExceptions.badRequest("VALIDATION_ERROR", "Idempotency-Key must not exceed 255 characters");
+        }
         OrderService.CreateOrderResult result = orderService.createOrder(principal, request, idempotencyKey);
         return ResponseEntity
                 .status(result.httpStatus())

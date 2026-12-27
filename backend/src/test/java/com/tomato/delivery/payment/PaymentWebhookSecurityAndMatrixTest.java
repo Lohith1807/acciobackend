@@ -132,14 +132,13 @@ class PaymentWebhookSecurityAndMatrixTest {
                             TestFixtures.TEST_WEBHOOK_SECRET, ts + "." + body
                     );
 
-                    when(paymentEventRepository.findByEventId(evtId)).thenReturn(Optional.empty());
-                    when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
-
                     if ("payment.chargeback".equals(evtType)) {
                         assertThatThrownBy(() -> service.processWebhook(sig, body))
                                 .isInstanceOf(ApiException.class)
                                 .hasMessageContaining("Unsupported");
                     } else {
+                        when(paymentEventRepository.findByEventId(evtId)).thenReturn(Optional.empty());
+                        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
                         var resp = service.processWebhook(sig, body);
                         if (status == OrderStatus.CANCELLED && !"payment.refunded".equals(evtType)) {
                             // Cancelled order must never transition to SUCCEEDED

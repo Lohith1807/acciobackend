@@ -98,7 +98,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (properties.rateLimit().trustForwardedHeaders()) {
             String forwarded = request.getHeader("X-Forwarded-For");
             if (forwarded != null && !forwarded.isBlank()) {
-                return forwarded.split(",")[0].trim();
+                String[] parts = forwarded.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = parts[i].trim();
+                    if (!candidate.isEmpty()) {
+                        return candidate;
+                    }
+                }
             }
         }
         String remote = request.getRemoteAddr();

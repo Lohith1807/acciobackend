@@ -482,9 +482,11 @@ class PostgresConcurrencyAndFlywayIT {
         var rest = actors.restaurants().getFirst();
         UUID orderId = createPaidAndReadyOrder(cust.token(), rest.token(), rest.id(), "race-imm-" + UUID.randomUUID());
 
-        // Reset any initial async offer cleanly to replay simultaneous dispatch contention deterministically
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() ->
-                assertThat(dispatchJobRepository.findByOrderId(orderId)).isPresent());
+        // Wait until async onOrderReady dispatch attempt finishes before resetting for deterministic race replay
+        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
+            DispatchJobEntity j = dispatchJobRepository.findByOrderId(orderId).orElseThrow();
+            assertThat(j.getAttemptCount()).isGreaterThanOrEqualTo(1);
+        });
         jdbcTemplate.update("DELETE FROM delivery_offers WHERE order_id = ?", orderId);
         jdbcTemplate.update("UPDATE dispatch_jobs SET status = 'QUEUED', next_attempt_at = now(), locked_until = NULL WHERE order_id = ?", orderId);
 

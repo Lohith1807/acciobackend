@@ -10,9 +10,10 @@ import com.tomato.delivery.order.OrderRepository;
 import com.tomato.delivery.order.PaymentStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -34,6 +35,7 @@ public class PaymentWebhookService {
     private final OrderRepository orderRepository;
     private final AppProperties properties;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate transactionTemplate;
 
     public PaymentWebhookService(
             PaymentEventRepository paymentEventRepository,
@@ -41,10 +43,22 @@ public class PaymentWebhookService {
             AppProperties properties,
             ObjectMapper objectMapper
     ) {
+        this(paymentEventRepository, orderRepository, properties, objectMapper, null);
+    }
+
+    @Autowired
+    public PaymentWebhookService(
+            PaymentEventRepository paymentEventRepository,
+            OrderRepository orderRepository,
+            AppProperties properties,
+            ObjectMapper objectMapper,
+            TransactionTemplate transactionTemplate
+    ) {
         this.paymentEventRepository = paymentEventRepository;
         this.orderRepository = orderRepository;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.transactionTemplate = transactionTemplate;
     }
 
     public record WebhookData(
@@ -66,7 +80,6 @@ public class PaymentWebhookService {
             PaymentStatus payment_status
     ) {}
 
-    @Transactional
     public WebhookResponse processWebhook(String signatureHeader, String rawBody) {
         long signatureTimestamp = verifySignatureAndTimestamp(signatureHeader, rawBody);
         WebhookPayload payload = parsePayload(rawBody);
@@ -77,6 +90,40 @@ public class PaymentWebhookService {
             throw DomainExceptions.badRequest("INVALID_WEBHOOK_PAYLOAD", "Webhook payload missing required fields");
         }
 
+        if (transactionTemplate == null) {
+            return processWebhookTransactional(payload, signatureTimestamp);
+        }
+        try {
+            return transactionTemplate.execute(status -> processWebhookTransactional(payload, signatureTimestamp));
+        } catch (DataIntegrityViolationException duplicateRace) {
+            return transactionTemplate.execute(status -> lookupDuplicateResponse(payload.id(), payload.data().order_id()));
+        }
+    }
+
+    private WebhookResponse lookupDuplicateResponse(String eventId, UUID fallbackOrderId) {
+        var existingEvent = paymentEventRepository.findByEventId(eventId);
+        if (existingEvent.isPresent()) {
+            PaymentEventEntity prior = existingEvent.get();
+            OrderEntity order = orderRepository.findById(prior.getOrderId()).orElse(null);
+            return new WebhookResponse(
+                    "already_processed",
+                    true,
+                    prior.getEventId(),
+                    prior.getOrderId(),
+                    order != null ? order.getPaymentStatus() : PaymentStatus.SUCCEEDED
+            );
+        }
+        OrderEntity order = orderRepository.findById(fallbackOrderId).orElse(null);
+        return new WebhookResponse(
+                "already_processed",
+                true,
+                eventId,
+                fallbackOrderId,
+                order != null ? order.getPaymentStatus() : PaymentStatus.SUCCEEDED
+        );
+    }
+
+    private WebhookResponse processWebhookTransactional(WebhookPayload payload, long signatureTimestamp) {
         var existingEvent = paymentEventRepository.findByEventId(payload.id());
         if (existingEvent.isPresent()) {
             PaymentEventEntity prior = existingEvent.get();
@@ -95,17 +142,6 @@ public class PaymentWebhookService {
             throw DomainExceptions.badRequest("INVALID_PAYMENT_AMOUNT", "Webhook payment amount must be positive");
         }
 
-        UUID orderId = payload.data().order_id();
-        OrderEntity order = orderRepository.findByIdForUpdate(orderId)
-                .orElseThrow(() -> DomainExceptions.notFound("ORDER_NOT_FOUND", "Order not found: " + orderId));
-
-        if (amount.compareTo(order.getTotal()) < 0) {
-            throw DomainExceptions.badRequest(
-                    "UNDERPAYMENT_REJECTED",
-                    "Webhook payment amount " + amount + " is less than order total " + order.getTotal()
-            );
-        }
-
         PaymentStatus nextPaymentStatus = switch (payload.type()) {
             case "payment.succeeded" -> PaymentStatus.SUCCEEDED;
             case "payment.failed" -> PaymentStatus.FAILED;
@@ -115,6 +151,17 @@ public class PaymentWebhookService {
                     "Unsupported payment event type: " + payload.type()
             );
         };
+
+        UUID orderId = payload.data().order_id();
+        OrderEntity order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> DomainExceptions.notFound("ORDER_NOT_FOUND", "Order not found: " + orderId));
+
+        if (nextPaymentStatus == PaymentStatus.SUCCEEDED && amount.compareTo(order.getTotal()) < 0) {
+            throw DomainExceptions.badRequest(
+                    "UNDERPAYMENT_REJECTED",
+                    "Webhook payment amount " + amount + " is less than order total " + order.getTotal()
+            );
+        }
 
         try {
             paymentEventRepository.saveAndFlush(new PaymentEventEntity(
@@ -126,6 +173,9 @@ public class PaymentWebhookService {
                     signatureTimestamp
             ));
         } catch (DataIntegrityViolationException duplicateRace) {
+            if (transactionTemplate != null) {
+                throw duplicateRace;
+            }
             return new WebhookResponse(
                     "already_processed",
                     true,

@@ -235,6 +235,18 @@ public class DispatchService {
 
         RiderCandidate bestCandidate = selectBestCandidate(candidateIds, geoCandidates, order, restaurant, now);
 
+        // If all untried nearby riders previously let offers expire, allow re-offering except PENDING/ACCEPTED
+        if (bestCandidate == null && !alreadyOffered.isEmpty()) {
+            Set<UUID> activeOffered = new HashSet<>(
+                    deliveryOfferRepository.findActiveOfferRiderIdsByOrderId(order.getId())
+            );
+            List<UUID> retryCandidateIds = geoCandidates.stream()
+                    .map(RiderLocationService.GeoCandidate::riderId)
+                    .filter(id -> !activeOffered.contains(id))
+                    .toList();
+            bestCandidate = selectBestCandidate(retryCandidateIds, geoCandidates, order, restaurant, now);
+        }
+
         if (bestCandidate == null) {
             if (radiusKm >= properties.dispatch().maxRadiusKm() && job.getAttemptCount() >= 5) {
                 job.setStatus(DispatchJobEntity.JobStatus.EXHAUSTED);
@@ -391,7 +403,10 @@ public class DispatchService {
         }
 
         if (!offer.getExpiresAt().isAfter(now)) {
-            throw DomainExceptions.conflict("OFFER_EXPIRED", "Offer acceptance window of 30s has expired");
+            throw DomainExceptions.conflict(
+                    "OFFER_EXPIRED",
+                    "Offer acceptance window of " + properties.dispatch().offerTimeoutSeconds() + "s has expired"
+            );
         }
 
         if (order.getStatus() != OrderStatus.READY || order.getRiderId() != null) {

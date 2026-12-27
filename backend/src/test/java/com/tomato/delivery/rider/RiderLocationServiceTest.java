@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -34,7 +35,9 @@ import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -160,5 +163,27 @@ class RiderLocationServiceTest {
         var candidates = service.findNearestOnlineRiders(12.97, 77.59, 5.0, 10);
         assertThat(candidates).hasSize(1);
         assertThat(candidates.getFirst().riderId()).isEqualTo(r1);
+    }
+
+    @Test
+    @DisplayName("Should publish RiderLocationUpdatedEvent outside Redis try/catch so listener failures do not trip Redis circuit breaker")
+    void listenerFailureDoesNotTripRedisCircuitBreaker() {
+        UUID riderId = UUID.randomUUID();
+        when(redisTemplate.hasKey("rider:meta:" + riderId)).thenReturn(true);
+        when(redisTemplate.opsForGeo()).thenReturn(geoOps);
+        when(redisTemplate.opsForZSet()).thenReturn(zSetOps);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        when(hashOps.get("rider:meta:" + riderId, "lastDbSyncMs"))
+                .thenReturn(Long.toString(System.currentTimeMillis()));
+        doThrow(new RuntimeException("listener boom"))
+                .when(eventPublisher).publishEvent(any(RiderLocationUpdatedEvent.class));
+
+        for (int i = 0; i < 4; i++) {
+            assertThatThrownBy(() -> service.recordPing(riderId, 12.9716, 77.5946))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessage("listener boom");
+        }
+        // Redis path still executed on the 4th call (circuit threshold is 3, proving circuit remained CLOSED)
+        verify(geoOps, times(4)).add(eq(RiderLocationService.RIDER_GEO_KEY), any(Point.class), eq(riderId.toString()));
     }
 }

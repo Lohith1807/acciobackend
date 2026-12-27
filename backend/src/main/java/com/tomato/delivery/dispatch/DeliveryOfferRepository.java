@@ -25,6 +25,9 @@ public interface DeliveryOfferRepository extends JpaRepository<DeliveryOfferEnti
     @Query("select o.riderId from DeliveryOfferEntity o where o.orderId = :orderId")
     List<UUID> findAttemptedRiderIdsByOrderId(UUID orderId);
 
+    @Query("select o.riderId from DeliveryOfferEntity o where o.orderId = :orderId and o.status in ('PENDING', 'ACCEPTED')")
+    List<UUID> findActiveOfferRiderIdsByOrderId(UUID orderId);
+
     @Query("""
             select (count(o) > 0) from DeliveryOfferEntity o
             where o.orderId = :orderId and o.status = 'PENDING' and o.expiresAt > :now

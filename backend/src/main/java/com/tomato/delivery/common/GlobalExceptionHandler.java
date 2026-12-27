@@ -2,6 +2,7 @@ package com.tomato.delivery.common;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -67,6 +68,20 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return pd;
     }
 
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ProblemDetail> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
+        ProblemDetail pd = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                "Request violates a data integrity constraint or length limit"
+        );
+        pd.setTitle("Conflict");
+        pd.setProperty("code", "CONSTRAINT_VIOLATION");
+        pd.setProperty("timestamp", Instant.now().toString());
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .contentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON)
+                .body(pd);
+    }
+
     @Override
     protected ResponseEntity<Object> handleMethodArgumentNotValid(
             MethodArgumentNotValidException ex,
@@ -83,7 +98,44 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         pd.setProperty("code", "VALIDATION_ERROR");
         pd.setProperty("errors", fieldErrors);
         pd.setProperty("timestamp", Instant.now().toString());
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(pd);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON)
+                .body(pd);
+    }
+
+    @Override
+    protected ResponseEntity<Object> createResponseEntity(
+            Object body,
+            HttpHeaders headers,
+            HttpStatusCode statusCode,
+            WebRequest request
+    ) {
+        if (body instanceof ProblemDetail pd) {
+            Map<String, Object> props = pd.getProperties();
+            if (props == null || !props.containsKey("code")) {
+                pd.setProperty("code", deriveErrorCode(statusCode.value()));
+            }
+            if (props == null || !props.containsKey("timestamp")) {
+                pd.setProperty("timestamp", Instant.now().toString());
+            }
+            HttpHeaders updated = new HttpHeaders();
+            if (headers != null) {
+                updated.putAll(headers);
+            }
+            updated.setContentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON);
+            return super.createResponseEntity(body, updated, statusCode, request);
+        }
+        return super.createResponseEntity(body, headers, statusCode, request);
+    }
+
+    private static String deriveErrorCode(int status) {
+        return switch (status) {
+            case 400 -> "BAD_REQUEST";
+            case 404 -> "NOT_FOUND";
+            case 405 -> "METHOD_NOT_ALLOWED";
+            case 415 -> "UNSUPPORTED_MEDIA_TYPE";
+            default -> "HTTP_" + status;
+        };
     }
 
     @ExceptionHandler(Exception.class)

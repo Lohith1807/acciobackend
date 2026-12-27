@@ -24,6 +24,16 @@ public interface DispatchJobRepository extends JpaRepository<DispatchJobEntity, 
             """, nativeQuery = true)
     List<DispatchJobEntity> claimDueJobs(Instant now, int limit);
 
+    @Query(value = """
+            SELECT * FROM dispatch_jobs
+            WHERE order_id = :orderId
+              AND status IN ('QUEUED', 'OFFERED')
+              AND next_attempt_at <= :now
+              AND (locked_until IS NULL OR locked_until <= :now)
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<DispatchJobEntity> claimDueJobByOrderId(UUID orderId, Instant now);
+
     @Modifying
     @Query("update DispatchJobEntity j set j.status = 'CANCELLED', j.updatedAt = :now where j.orderId = :orderId and j.status in ('QUEUED', 'OFFERED', 'EXHAUSTED')")
     int cancelByOrderId(UUID orderId, Instant now);

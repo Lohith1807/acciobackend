@@ -28,6 +28,9 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -135,5 +138,27 @@ class DispatchServiceTest {
         assertThat(resp.status()).isEqualTo("ACCEPTED");
         assertThat(order.getRiderId()).isEqualTo(riderId);
         assertThat(rider.getActiveOrderCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Should skip creating a second pending offer when an active pending offer already exists")
+    void skipsDuplicateOfferWhenActivePendingOfferExists() {
+        UUID orderId = UUID.randomUUID();
+        OrderEntity order = new OrderEntity(
+                orderId, UUID.randomUUID(), UUID.randomUUID(), new BigDecimal("25.00"),
+                12.9716, 77.5946, null, BigDecimal.ONE, 300
+        );
+        order.setStatus(OrderStatus.READY);
+        DispatchJobEntity job = new DispatchJobEntity(UUID.randomUUID(), orderId, 5.0);
+
+        when(dispatchJobRepository.claimDueJobByOrderId(eq(orderId), any())).thenReturn(Optional.of(job));
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(deliveryOfferRepository.existsActivePendingOfferForOrder(eq(orderId), any())).thenReturn(true);
+
+        dispatchService.dispatchOrderImmediately(orderId);
+
+        assertThat(job.getStatus()).isEqualTo(DispatchJobEntity.JobStatus.OFFERED);
+        verify(deliveryOfferRepository, never()).saveAndFlush(any());
+        verify(dispatchJobRepository).save(job);
     }
 }

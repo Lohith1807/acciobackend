@@ -138,7 +138,7 @@ class DeepBranchCoverageMatrixTest {
         // 1. Route batching disabled -> skips busy rider with activeOrderCount > 0 -> queues retry
         DispatchService noBatchSvc = new DispatchService(jobRepo, offerRepo, orderRepo, restRepo, riderRepo, locSvc, props(false, 2.5), pub, directTx());
         DispatchJobEntity job1 = new DispatchJobEntity(UUID.randomUUID(), oNewId, 5.0);
-        when(jobRepo.findByOrderId(oNewId)).thenReturn(Optional.of(job1));
+        when(jobRepo.claimDueJobByOrderId(eq(oNewId), any())).thenReturn(Optional.of(job1));
         noBatchSvc.dispatchOrderImmediately(oNewId);
         assertThat(job1.getAttemptCount()).isEqualTo(1);
         assertThat(job1.getStatus()).isEqualTo(DispatchJobEntity.JobStatus.QUEUED);
@@ -149,21 +149,21 @@ class DeepBranchCoverageMatrixTest {
         when(orderRepo.findActiveOrdersByRiderId(rId)).thenReturn(List.of(primaryPickedUp));
         DispatchService batchSvc = new DispatchService(jobRepo, offerRepo, orderRepo, restRepo, riderRepo, locSvc, props(true, 5.0), pub, directTx());
         DispatchJobEntity job2 = new DispatchJobEntity(UUID.randomUUID(), oNewId, 5.0);
-        when(jobRepo.findByOrderId(oNewId)).thenReturn(Optional.of(job2));
+        when(jobRepo.claimDueJobByOrderId(eq(oNewId), any())).thenReturn(Optional.of(job2));
         batchSvc.dispatchOrderImmediately(oNewId);
         assertThat(job2.getStatus()).isEqualTo(DispatchJobEntity.JobStatus.OFFERED);
 
         // 3. Batching enabled, detour > maxDetourKm (tiny limit 0.001km) -> skips busy rider
         DispatchService tightDetourSvc = new DispatchService(jobRepo, offerRepo, orderRepo, restRepo, riderRepo, locSvc, props(true, 0.001), pub, directTx());
         DispatchJobEntity job3 = new DispatchJobEntity(UUID.randomUUID(), oNewId, 5.0);
-        when(jobRepo.findByOrderId(oNewId)).thenReturn(Optional.of(job3));
+        when(jobRepo.claimDueJobByOrderId(eq(oNewId), any())).thenReturn(Optional.of(job3));
         tightDetourSvc.dispatchOrderImmediately(oNewId);
         assertThat(job3.getStatus()).isEqualTo(DispatchJobEntity.JobStatus.QUEUED);
 
         // 4. Busy flag active = 1 but findActiveOrdersByRiderId empty -> still eligible!
         when(orderRepo.findActiveOrdersByRiderId(rId)).thenReturn(List.of());
         DispatchJobEntity job4 = new DispatchJobEntity(UUID.randomUUID(), oNewId, 5.0);
-        when(jobRepo.findByOrderId(oNewId)).thenReturn(Optional.of(job4));
+        when(jobRepo.claimDueJobByOrderId(eq(oNewId), any())).thenReturn(Optional.of(job4));
         tightDetourSvc.dispatchOrderImmediately(oNewId);
         assertThat(job4.getStatus()).isEqualTo(DispatchJobEntity.JobStatus.OFFERED);
 
@@ -173,7 +173,7 @@ class DeepBranchCoverageMatrixTest {
         assignedOrder.setRiderId(rId);
         when(orderRepo.findByIdForUpdate(oNewId)).thenReturn(Optional.of(assignedOrder));
         DispatchJobEntity job5 = new DispatchJobEntity(UUID.randomUUID(), oNewId, 5.0);
-        when(jobRepo.findByOrderId(oNewId)).thenReturn(Optional.of(job5));
+        when(jobRepo.claimDueJobByOrderId(eq(oNewId), any())).thenReturn(Optional.of(job5));
         batchSvc.dispatchOrderImmediately(oNewId);
         assertThat(job5.getStatus()).isEqualTo(DispatchJobEntity.JobStatus.ASSIGNED);
     }

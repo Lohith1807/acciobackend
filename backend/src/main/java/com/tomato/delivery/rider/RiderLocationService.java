@@ -15,17 +15,19 @@ import org.springframework.data.geo.GeoResults;
 import org.springframework.data.geo.Metrics;
 import org.springframework.data.geo.Point;
 import org.springframework.data.redis.connection.RedisGeoCommands;
+import org.springframework.data.redis.core.DefaultTypedTuple;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.data.redis.domain.geo.GeoReference;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -161,10 +163,22 @@ public class RiderLocationService {
         if (!redisBreaker.allowRequest()) {
             return;
         }
-        for (Map.Entry<UUID, Point> entry : riderPoints.entrySet()) {
-            Point p = entry.getValue();
-            writeRedisLocation(entry.getKey().toString(), p.getY(), p.getX(), timestamp, tsMs);
+        if (riderPoints.size() == 1) {
+            for (Map.Entry<UUID, Point> entry : riderPoints.entrySet()) {
+                Point p = entry.getValue();
+                writeRedisLocation(entry.getKey().toString(), p.getY(), p.getX(), timestamp, tsMs);
+            }
+            return;
         }
+        Map<String, Point> geoPoints = new HashMap<>(riderPoints.size() * 2);
+        Set<ZSetOperations.TypedTuple<String>> seenTuples = new HashSet<>(riderPoints.size() * 2);
+        for (Map.Entry<UUID, Point> entry : riderPoints.entrySet()) {
+            String key = entry.getKey().toString();
+            geoPoints.put(key, entry.getValue());
+            seenTuples.add(new DefaultTypedTuple<>(key, (double) tsMs));
+        }
+        redisTemplate.opsForGeo().add(RIDER_GEO_KEY, geoPoints);
+        redisTemplate.opsForZSet().add(RIDER_LAST_SEEN_KEY, seenTuples);
     }
 
     private void syncDbCheckpointIfDue(UUID riderId, String metaKey, double lat, double lng, Instant now) {
@@ -235,14 +249,28 @@ public class RiderLocationService {
                 }
 
                 long cutoffMs = Instant.now().minusSeconds(properties.rider().offlineThresholdSeconds()).toEpochMilli();
-                List<GeoCandidate> candidates = new ArrayList<>();
+                List<String> members = new ArrayList<>();
+                List<GeoResult<RedisGeoCommands.GeoLocation<String>>> validResults = new ArrayList<>();
                 for (GeoResult<RedisGeoCommands.GeoLocation<String>> r : results) {
                     RedisGeoCommands.GeoLocation<String> content = r.getContent();
-                    if (content == null || content.getName() == null) {
-                        continue;
+                    if (content != null && content.getName() != null) {
+                        members.add(content.getName());
+                        validResults.add(r);
                     }
-                    String member = content.getName();
-                    Double lastSeenScore = redisTemplate.opsForZSet().score(RIDER_LAST_SEEN_KEY, member);
+                }
+                List<Double> batchScores = members.isEmpty()
+                        ? List.of()
+                        : redisTemplate.opsForZSet().score(RIDER_LAST_SEEN_KEY, members.toArray());
+                boolean useBatch = batchScores != null && batchScores.size() == members.size();
+
+                List<GeoCandidate> candidates = new ArrayList<>();
+                for (int i = 0; i < validResults.size(); i++) {
+                    GeoResult<RedisGeoCommands.GeoLocation<String>> r = validResults.get(i);
+                    RedisGeoCommands.GeoLocation<String> content = r.getContent();
+                    String member = members.get(i);
+                    Double lastSeenScore = useBatch
+                            ? batchScores.get(i)
+                            : redisTemplate.opsForZSet().score(RIDER_LAST_SEEN_KEY, member);
                     if (lastSeenScore == null || lastSeenScore < cutoffMs) {
                         continue;
                     }
@@ -355,15 +383,16 @@ public class RiderLocationService {
     /**
      * Periodically detects riders silent for > offlineThresholdSeconds (default 60s),
      * evicts them in bounded batches from Redis GEO + local mirror, and marks them offline in PostgreSQL.
+     * Deliberately avoids wrapping Redis network calls inside a JDBC transaction.
      */
     @Scheduled(fixedDelayString = "${app.rider.offline-sweep-interval-ms:5000}")
-    @Transactional
     public void sweepOfflineRiders() {
         Instant cutoff = Instant.now().minusSeconds(properties.rider().offlineThresholdSeconds());
         long cutoffMs = cutoff.toEpochMilli();
 
         localMirror.entrySet().removeIf(e -> e.getValue().lastSeenMs() < cutoffMs);
 
+        List<UUID> evictedFromRedis = List.of();
         if (redisBreaker.allowRequest()) {
             try {
                 Set<String> staleMembers = redisTemplate.opsForZSet()
@@ -376,9 +405,7 @@ public class RiderLocationService {
                     List<String> metaKeys = staleMembers.stream().map(id -> RIDER_META_PREFIX + id).toList();
                     redisTemplate.delete(metaKeys);
 
-                    List<UUID> staleIds = staleMembers.stream().map(UUID::fromString).toList();
-                    int updated = riderRepository.markOfflineByIds(staleIds);
-                    log.debug("Marked {} silent riders offline from Redis sweep", updated);
+                    evictedFromRedis = staleMembers.stream().map(UUID::fromString).toList();
                 }
                 if (redisBreaker.recordSuccess()) {
                     resyncFromDatabaseSafe();
@@ -389,7 +416,14 @@ public class RiderLocationService {
             }
         }
 
-        riderRepository.markStaleRidersOffline(cutoff);
+        final List<UUID> staleIds = evictedFromRedis;
+        transactionTemplate.executeWithoutResult(status -> {
+            if (!staleIds.isEmpty()) {
+                int updated = riderRepository.markOfflineByIds(staleIds);
+                log.debug("Marked {} silent riders offline from Redis sweep", updated);
+            }
+            riderRepository.markStaleRidersOffline(cutoff);
+        });
     }
 
     private void resyncFromDatabaseSafe() {

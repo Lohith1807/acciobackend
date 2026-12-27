@@ -35,7 +35,12 @@ spring:
     redis:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
-      timeout: 2s
+      username: ${SPRING_DATA_REDIS_USERNAME:}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: ${REDIS_TIMEOUT:5s}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:5s}
+      ssl:
+        enabled: ${SPRING_DATA_REDIS_SSL_ENABLED:false}
 
 management:
   endpoints:
@@ -75,7 +80,7 @@ app:
     initial-radius-km: ${DISPATCH_SEARCH_RADIUS_KM:5.0}
     max-radius-km: ${DISPATCH_MAX_RADIUS_KM:25.0}
     offer-timeout-seconds: ${DISPATCH_OFFER_TIMEOUT_SECONDS:30}
-    poll-interval-ms: ${DISPATCH_POLL_INTERVAL_MS:100}
+    poll-interval-ms: ${DISPATCH_POLL_INTERVAL_MS:250}
     batch-size: ${DISPATCH_BATCH_SIZE:50}
     enable-route-batching: ${DISPATCH_ENABLE_ROUTE_BATCHING:true}
     max-batch-detour-km: ${DISPATCH_MAX_BATCH_DETOUR_KM:2.5}

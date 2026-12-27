@@ -26,6 +26,12 @@ public interface DeliveryOfferRepository extends JpaRepository<DeliveryOfferEnti
     List<UUID> findAttemptedRiderIdsByOrderId(UUID orderId);
 
     @Query("""
+            select (count(o) > 0) from DeliveryOfferEntity o
+            where o.orderId = :orderId and o.status = 'PENDING' and o.expiresAt > :now
+            """)
+    boolean existsActivePendingOfferForOrder(UUID orderId, Instant now);
+
+    @Query("""
             select o.riderId, count(o) from DeliveryOfferEntity o
             where o.status = 'PENDING' and o.expiresAt > :now and o.riderId in :riderIds
             group by o.riderId

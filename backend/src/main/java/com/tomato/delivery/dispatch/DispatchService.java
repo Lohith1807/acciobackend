@@ -174,9 +174,9 @@ public class DispatchService {
 
     @Transactional
     public void dispatchOrderImmediately(UUID orderId) {
-        dispatchJobRepository.findByOrderId(orderId)
-                .filter(j -> j.getStatus() == DispatchJobEntity.JobStatus.QUEUED)
-                .ifPresent(job -> processSingleJob(job, Instant.now()));
+        Instant now = Instant.now();
+        dispatchJobRepository.claimDueJobByOrderId(orderId, now)
+                .ifPresent(job -> processSingleJob(job, now));
     }
 
     @Transactional
@@ -203,6 +203,12 @@ public class DispatchService {
         }
 
         deliveryOfferRepository.expireTimedOutOffersForOrder(order.getId(), now);
+        if (deliveryOfferRepository.existsActivePendingOfferForOrder(order.getId(), now)) {
+            job.setStatus(DispatchJobEntity.JobStatus.OFFERED);
+            job.setUpdatedAt(now);
+            dispatchJobRepository.save(job);
+            return;
+        }
 
         RestaurantEntity restaurant = restaurantRepository.findById(order.getRestaurantId()).orElse(null);
         if (restaurant == null) {

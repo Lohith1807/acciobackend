@@ -474,6 +474,43 @@ class PostgresConcurrencyAndFlywayIT {
         return tests.stream();
     }
 
+    @Test
+    @DisplayName("Immediate async dispatch and queue poller racing on same READY order create strictly one PENDING offer")
+    void immediateAndPolledDispatchRaceProducesSinglePendingOffer() throws Exception {
+        var actors = seedActors(3, 1, 1, 2);
+        var cust = actors.customers().getFirst();
+        var rest = actors.restaurants().getFirst();
+        UUID orderId = createPaidAndReadyOrder(cust.token(), rest.token(), rest.id(), "race-imm-" + UUID.randomUUID());
+
+        // Reset any initial async offer cleanly to replay simultaneous dispatch contention deterministically
+        await().atMost(Duration.ofSeconds(3)).untilAsserted(() ->
+                assertThat(dispatchJobRepository.findByOrderId(orderId)).isPresent());
+        jdbcTemplate.update("DELETE FROM delivery_offers WHERE order_id = ?", orderId);
+        jdbcTemplate.update("UPDATE dispatch_jobs SET status = 'QUEUED', next_attempt_at = now(), locked_until = NULL WHERE order_id = ?", orderId);
+
+        CountDownLatch gate = new CountDownLatch(1);
+        ExecutorService racePool = Executors.newFixedThreadPool(4);
+        List<Callable<Void>> tasks = List.of(
+                () -> { gate.await(); dispatchService.dispatchOrderImmediately(orderId); return null; },
+                () -> { gate.await(); dispatchService.processDueJobs(); return null; },
+                () -> { gate.await(); dispatchService.dispatchOrderImmediately(orderId); return null; },
+                () -> { gate.await(); dispatchService.processDueJobs(); return null; }
+        );
+        List<Future<Void>> futures = new ArrayList<>();
+        for (Callable<Void> task : tasks) {
+            futures.add(racePool.submit(task));
+        }
+        gate.countDown();
+        for (Future<Void> f : futures) {
+            f.get();
+        }
+        racePool.shutdown();
+
+        List<DeliveryOfferEntity> offers = deliveryOfferRepository.findByOrderIdOrderByCreatedAtDesc(orderId);
+        long pendingCount = offers.stream().filter(o -> o.getStatus() == DeliveryOfferEntity.OfferStatus.PENDING).count();
+        assertThat(pendingCount).isEqualTo(1L);
+    }
+
     private EvalActorsDtos.EvalActorsResponse seedActors(int riders, int restaurants, int customers, int capacity) {
         return given()
                 .contentType(ContentType.JSON)
